@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import type { GeoPos, OrbitalData } from '../../domain/types';
 import { useSettingsStore, useSelectedStore, getAdjustedTime } from '../../data/stores';
 import { getEntriesWithIds } from '../../data/database';
-import { getPosition, getSunPosition, getMoonPosition, getTrack } from '../../domain/wasmBridge';
+import { getSunPosition, getMoonPosition, getTrack } from '../../domain/wasmBridge';
 
 interface MapState {
   selectedSat: OrbitalData | null;
@@ -14,17 +14,7 @@ interface MapState {
   moonLat: number;
   moonLon: number;
   selectedIndex: number;
-  satLat: number | null;
-  satLon: number | null;
-  satAlt: number | null;
-  _ticking: boolean;
-  _lastSunMoonUpdate: number;
-
-  initMap: () => Promise<void>;
-  startTicking: () => void;
-  stopTicking: () => void;
-  selectPrev: () => void;
-  selectNext: () => void;
+  initMap: () => () => void;
   selectSatellite: (index: number) => void;
 }
 
@@ -37,139 +27,45 @@ export const useMapStore = create<MapState>()((set, get) => ({
   moonLat: NaN,
   moonLon: NaN,
   selectedIndex: 0,
-  satLat: null,
-  satLon: null,
-  satAlt: null,
-  _ticking: false,
-  _lastSunMoonUpdate: 0,
 
-  initMap: async () => {
-    const settings = useSettingsStore.getState();
-    const selectedIds = useSelectedStore.getState().selectedIds;
-
-    let allSatellites: OrbitalData[] = [];
-    if (selectedIds.length > 0) {
-      allSatellites = await getEntriesWithIds(selectedIds);
-    }
-
-    set({
-      allSatellites,
-      selectedSat: allSatellites[0] || null,
-      selectedIndex: 0,
+  initMap: () => {
+    let cancelled = false;
+    const { selectedIds } = useSelectedStore.getState();
+    getEntriesWithIds(selectedIds).then((allSatellites) => {
+      if (cancelled) return;
+      const viewedId = selectedIds[useSelectedStore.getState().viewedSatIndex];
+      const selectedIndex = Math.max(0, allSatellites.findIndex((sat) => sat.catnum === viewedId));
+      set({ allSatellites, selectedIndex, selectedSat: allSatellites[selectedIndex] ?? null });
     });
 
-    // Start at the shared viewed index if valid, matching by catalog number
-    // (viewedSatIndex indexes into selectedIds; entries may be missing ids).
-    // Skip if the user already switched satellites while initMap was loading (m10).
-    if (allSatellites.length > 0 && !mapSelectionChanged) {
-      const viewedId = selectedIds[Math.min(useSelectedStore.getState().viewedSatIndex, selectedIds.length - 1)];
-      const sharedIdx = Math.max(0, allSatellites.findIndex((e) => e.catnum === viewedId));
-      set({ selectedIndex: sharedIdx, selectedSat: allSatellites[sharedIdx] });
-      computeTrack(allSatellites[sharedIdx], settings.stationPosition);
-    }
-
-    // Fetch initial sun/moon positions
     updateSunMoon();
+    const timer = window.setInterval(updateSunMoon, 60000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      set({ selectedSat: null, allSatellites: [], trackSegments: [] });
+    };
   },
 
-  startTicking: () => {
-    if (get()._ticking) return;
-    set({ _ticking: true });
-    mapTickToken++; // invalidate any loop left over from a previous mount
-    scheduleMapTick();
-  },
-
-  stopTicking: () => {
-    set({ _ticking: false });
-    mapTickToken++;
-  },
-
-  selectPrev: () => {
-    mapSelectionChanged = true;
-    const { allSatellites, selectedIndex } = get();
-    if (allSatellites.length === 0) return;
-    const idx = (selectedIndex - 1 + allSatellites.length) % allSatellites.length;
-    const sat = allSatellites[idx];
-    set({ selectedIndex: idx, selectedSat: sat });
-    useSelectedStore.getState().setViewedSatIndex(idx);
-    computeTrack(sat, useSettingsStore.getState().stationPosition);
-  },
-
-  selectNext: () => {
-    mapSelectionChanged = true;
-    const { allSatellites, selectedIndex } = get();
-    if (allSatellites.length === 0) return;
-    const idx = (selectedIndex + 1) % allSatellites.length;
-    const sat = allSatellites[idx];
-    set({ selectedIndex: idx, selectedSat: sat });
-    useSelectedStore.getState().setViewedSatIndex(idx);
-    computeTrack(sat, useSettingsStore.getState().stationPosition);
-  },
-
-  selectSatellite: (index: number) => {
-    mapSelectionChanged = true;
+  selectSatellite: (index) => {
     const { allSatellites } = get();
-    if (index < 0 || index >= allSatellites.length) return;
-    const sat = allSatellites[index];
-    set({ selectedIndex: index, selectedSat: sat });
-    useSelectedStore.getState().setViewedSatIndex(index);
-    computeTrack(sat, useSettingsStore.getState().stationPosition);
+    if (!allSatellites.length) return;
+    const selectedIndex = (index + allSatellites.length) % allSatellites.length;
+    const selectedSat = allSatellites[selectedIndex];
+    useSelectedStore.getState().viewSatellite(selectedSat.catnum);
+    set({ selectedIndex, selectedSat });
   },
 }));
 
-// Guards: monotonic token drops ticks from a previous loop (same pattern as
-// radarStore); flag prevents initMap from clobbering an in-flight selection.
-let mapTickToken = 0;
-let mapSelectionChanged = false;
-
-function scheduleMapTick() {
-  const token = mapTickToken;
-  setTimeout(() => {
-    if (token === mapTickToken) runMapTick();
-  }, 1000);
-}
-
-async function runMapTick() {
-  const state = useMapStore.getState();
-  if (!state._ticking) return;
-  const token = mapTickToken;
-
-  const { selectedSat } = state;
-  const stationPosition = useSettingsStore.getState().stationPosition;
-  if (selectedSat && (stationPosition.latitude !== 0 || stationPosition.longitude !== 0)) {
-    try {
-      const resp = await getPosition(
-        JSON.stringify(selectedSat),
-        stationPosition.latitude,
-        stationPosition.longitude,
-        stationPosition.altitude,
-        getAdjustedTime(),
-      );
-      if (resp.type === 'getPosition' && resp.result) {
-        let lon = resp.result.longitude;
-        while (lon > 180) lon -= 360;
-        while (lon < -180) lon += 360;
-        useMapStore.setState({
-          satLat: resp.result.latitude,
-          satLon: lon,
-          satAlt: resp.result.altitude,
-        });
-      }
-    } catch { /* ignore */ }
-  }
-
-  // Update sun/moon every 60s
-  if (Date.now() - state._lastSunMoonUpdate > 60000) {
-    useMapStore.setState({ _lastSunMoonUpdate: Date.now() });
-    if (token !== mapTickToken) return;
-    updateSunMoon();
-  }
-
-  scheduleMapTick();
-}
-
-// Guards against out-of-order track results when switching satellites quickly.
 let trackToken = 0;
+
+export function startTrack(sat: OrbitalData, pos: GeoPos) {
+  computeTrack(sat, pos);
+  return () => {
+    trackToken++;
+    useMapStore.setState({ trackSegments: [] });
+  };
+}
 
 /**
  * Compute ground track for the selected satellite, ported from
@@ -179,8 +75,6 @@ let trackToken = 0;
  * result is split into segments at ±180° longitude crossings.
  */
 async function computeTrack(sat: OrbitalData, pos: GeoPos, attempt = 0) {
-  // Don't compute if position is not set
-  if (pos.latitude === 0 && pos.longitude === 0) return;
   const token = ++trackToken;
 
   const orbitalDataJson = JSON.stringify(sat);

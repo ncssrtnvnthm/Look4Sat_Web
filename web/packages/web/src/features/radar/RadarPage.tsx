@@ -20,7 +20,7 @@ function formatHz(hz: number): string {
   return hz.toFixed(0) + ' Hz';
 }
 
-export function RadarPage() {
+export default function RadarPage() {
   const store = useRadarStore();
 
   useEffect(() => {

@@ -234,7 +234,7 @@ function SatSection({
   );
 }
 
-export function StatusPage() {
+export default function StatusPage() {
   const store = useStatusStore();
   const {
     isLoading, isRefreshing, statuses, reports, catalog,

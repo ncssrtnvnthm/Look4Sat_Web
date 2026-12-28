@@ -38,19 +38,6 @@ export interface WasmSunTimes {
   sunset: number;
 }
 
-export interface WasmPass {
-  aosTime: number;
-  aosAzimuth: number;
-  losTime: number;
-  losAzimuth: number;
-  altitude: number;
-  maxElevation: number;
-  catNum: number;
-  name: string;
-  isDeepSpace: boolean;
-  hasDecayed: boolean;
-}
-
 export interface WasmTrackPoint {
   latitude: number;
   longitude: number;

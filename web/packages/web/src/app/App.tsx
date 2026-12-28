@@ -1,13 +1,14 @@
-import { useEffect } from 'react';
+import { lazy, useEffect } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { MainLayout } from '../presentation/MainLayout';
-import { SatellitesPage } from '../features/satellites/SatellitesPage';
 import { PassesPage } from '../features/passes/PassesPage';
-import { RadarPage } from '../features/radar/RadarPage';
-import { MapPage } from '../features/map/MapPage';
-import { StatusPage } from '../features/status/StatusPage';
-import { SettingsPage } from '../features/settings/SettingsPage';
 import { useSettingsStore } from '../data/stores';
+
+const SatellitesPage = lazy(() => import('../features/satellites/SatellitesPage'));
+const RadarPage = lazy(() => import('../features/radar/RadarPage'));
+const MapPage = lazy(() => import('../features/map/MapPage'));
+const StatusPage = lazy(() => import('../features/status/StatusPage'));
+const SettingsPage = lazy(() => import('../features/settings/SettingsPage'));
 
 const BASENAME = import.meta.env.BASE_URL.replace(/\/$/, '');
 

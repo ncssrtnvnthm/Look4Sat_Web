@@ -11,7 +11,7 @@
 }
 
 .timerValue {
-  font-size: 28px;
+  font-size: clamp(24px, 5vw, 34px);
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
@@ -60,7 +60,7 @@
   justify-content: space-between;
   align-items: center;
   gap: 8px;
-  padding: 8px 16px 4px;
+  padding: 12px 16px;
 }
 
 .topBarTitle {
@@ -91,7 +91,7 @@
 
 @media (max-width: 480px) {
   .topBar {
-    padding: 8px 10px 4px;
+    padding: 10px;
   }
   .topBarActions {
     gap: 4px;

@@ -1,5 +1,5 @@
 import { useSettingsStore } from './stores';
-import { mergeEntries, insertRadios, db, getAllEntriesWithCategories } from './database';
+import { mergeEntries, insertRadios, db } from './database';
 import type { OrbitalData, SatRadio } from '../domain/types';
 
 // ── Celestrak data source URLs (matching Android Sources.kt) ──
@@ -78,42 +78,31 @@ export function categoryDisplayName(key: string): string {
 
 // ── TLE/CSV Parsing (mirrors DataParser.kt) ──
 
-function isLeapYear(year: number): boolean {
-  return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
-}
-
-function getDayOfYear(year: number, month: number, dayOfMonth: number): number {
-  const daysInMonth = [31, isLeapYear(year) ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-  return daysInMonth.slice(0, month - 1).reduce((a, b) => a + b, 0) + dayOfMonth;
+function parseOrbitalText(text: string): OrbitalData[] {
+  return text.trimStart().split('\n', 1)[0].toUpperCase().includes('NORAD_CAT_ID')
+    ? parseCSV(text)
+    : parseTLE(text);
 }
 
 export function parseCSV(text: string): OrbitalData[] {
   const lines = text.split('\n').filter((l) => l.trim());
   const results: OrbitalData[] = [];
 
+  const columns = lines[0]?.split(',').map((field) => field.trim().toUpperCase()) ?? [];
+  const indices = new Map(columns.map((field, index) => [field, index]));
   for (let i = 1; i < lines.length; i++) {
     try {
       const values = lines[i].split(',');
-      const name = values[0];
-      const timestamp = values[2];
-      const year = parseInt(timestamp.substring(0, 4));
-      const month = parseInt(timestamp.substring(5, 7));
-      const dayOfMonth = parseInt(timestamp.substring(8, 10));
-      const dayInt = getDayOfYear(year, month, dayOfMonth);
-      const day = dayInt.toString().padStart(3, '0');
-      const hour = parseInt(timestamp.substring(11, 13)) * 3600000;
-      const min = parseInt(timestamp.substring(14, 16)) * 60000;
-      const sec = parseInt(timestamp.substring(17, 19)) * 1000;
-      // Fractional seconds: accept any digit count after '.', pad/truncate to microseconds.
-      const fracDigits = (timestamp.split('.')[1] ?? '')
-        .replace(/[^0-9].*$/, '')
-        .padEnd(6, '0')
-        .slice(0, 6);
-      const ms = (parseInt(fracDigits) || 0) / 1000;
-      const frac = ((hour + min + sec + ms) / 86400000).toString().substring(1);
-      const epoch = parseFloat(`${year.toString().substring(2)}${day}${frac}`);
-
-      const meanmo = parseFloat(values[3]);
+      const value = (key: string) => values[indices.get(key) ?? -1]?.trim();
+      const name = value('OBJECT_NAME');
+      const timestamp = value('EPOCH');
+      if (!name || !timestamp) continue;
+      // Parse whole seconds in UTC and preserve sub-millisecond precision.
+      const time = Date.parse(timestamp.slice(0, 19) + 'Z');
+      const fraction = Number(timestamp.slice(19).replace(/Z$/, ''));
+      const year = new Date(time).getUTCFullYear();
+      const epoch = (year % 100) * 1000 + 1 + (time - Date.UTC(year, 0, 1) + fraction * 1000) / 86400000;
+      const meanmo = Number(value('MEAN_MOTION'));
       const orbitalPeriod = 1440 / meanmo;
       const isDeepSpace = orbitalPeriod >= 225;
 
@@ -121,24 +110,27 @@ export function parseCSV(text: string): OrbitalData[] {
         name,
         epoch,
         meanmo,
-        eccn: parseFloat(values[4]),
-        incl: parseFloat(values[5]),
-        raan: parseFloat(values[6]),
-        argper: parseFloat(values[7]),
-        meanan: parseFloat(values[8]),
-        catnum: parseInt(values[11]),
-        bstar: parseFloat(values[14]),
-        ndot: parseFloat(values[15]),
+        eccn: Number(value('ECCENTRICITY')),
+        incl: Number(value('INCLINATION')),
+        raan: Number(value('RA_OF_ASC_NODE')),
+        argper: Number(value('ARG_OF_PERICENTER')),
+        meanan: Number(value('MEAN_ANOMALY')),
+        catnum: Number(value('NORAD_CAT_ID')),
+        bstar: Number(value('BSTAR') || 0),
+        ndot: Number(value('MEAN_MOTION_DOT') || 0),
         // Derived fields
-        xincl: (parseFloat(values[5]) * Math.PI) / 180,
-        xnodeo: (parseFloat(values[6]) * Math.PI) / 180,
-        omegao: (parseFloat(values[7]) * Math.PI) / 180,
-        xmo: (parseFloat(values[8]) * Math.PI) / 180,
+        xincl: (Number(value('INCLINATION')) * Math.PI) / 180,
+        xnodeo: (Number(value('RA_OF_ASC_NODE')) * Math.PI) / 180,
+        omegao: (Number(value('ARG_OF_PERICENTER')) * Math.PI) / 180,
+        xmo: (Number(value('MEAN_ANOMALY')) * Math.PI) / 180,
         xno: (meanmo * 2 * Math.PI) / 1440,
         orbitalPeriod,
         isDeepSpace,
       };
-      results.push(data);
+      if (Number.isInteger(data.catnum) && data.catnum > 0 && meanmo > 0 &&
+          Object.values(data).every((v) => typeof v !== 'number' || Number.isFinite(v))) {
+        results.push(data);
+      }
     } catch {
       console.warn(`CSV parse error at line ${i}`);
     }
@@ -157,6 +149,10 @@ export function parseTLE(text: string): OrbitalData[] {
     if (!line1.startsWith('1') || !line2.startsWith('2')) continue;
 
     try {
+      const id = line1.substring(2, 7).trim().toUpperCase();
+      const prefix = 'ABCDEFGHJKLMNPQRSTUVWXYZ'.indexOf(id[0]);
+      const catnum = prefix < 0 ? Number(id) : Number(`${prefix + 10}${id.slice(1)}`);
+      if (!Number.isInteger(catnum) || catnum <= 0) continue;
       const meanmo = parseFloat(line2.substring(52, 63));
       const orbitalPeriod = 1440 / meanmo;
 
@@ -169,8 +165,8 @@ export function parseTLE(text: string): OrbitalData[] {
         raan: parseFloat(line2.substring(17, 25)),
         argper: parseFloat(line2.substring(34, 42)),
         meanan: parseFloat(line2.substring(43, 51)),
-        catnum: parseInt(line1.substring(2, 7).trim()),
-        bstar: parseFloat(line1.substring(53, 59)) * 1e-5 / Math.pow(10, parseFloat(line1.substring(60, 61))),
+        catnum: catnum,
+        bstar: parseFloat(line1.substring(53, 59)) * 1e-5 * 10 ** Number(line1.substring(59, 61)),
         ndot: parseFloat(line1.substring(33, 43).trim()),
         xincl: (parseFloat(line2.substring(8, 16)) * Math.PI) / 180,
         xnodeo: (parseFloat(line2.substring(17, 25)) * Math.PI) / 180,
@@ -322,9 +318,7 @@ export async function fetchAndStoreSatelliteData(
     try {
       const text = await fetchText(url);
 
-      const data = text.includes('OBJECT_NAME,OBJECT_ID,EPOCH')
-        ? parseCSV(text)
-        : parseTLE(text);
+      const data = parseOrbitalText(text);
 
       // Celestrak under load can return a truncated body with HTTP 200. On a fresh
       // database a partial parse (e.g. ~2000 of ~9500 satellites) is then stored as
@@ -433,11 +427,7 @@ export async function fetchAndTagCategories(
 ): Promise<CategoryTagResult> {
   const effective = categories ?? getEffectiveSatelliteSources();
   // Skip groups already present in the DB — re-downloading them is the slow part.
-  const existing = await getAllEntriesWithCategories();
-  const taggedSet = new Set<string>();
-  for (const entry of existing) {
-    for (const cat of entry.categories) taggedSet.add(cat);
-  }
+  const taggedSet = new Set(await db.entries.orderBy('categories').uniqueKeys());
   const pending = effective.filter(([cat]) => !taggedSet.has(cat));
   const skipped = effective.length - pending.length;
 
@@ -462,9 +452,7 @@ export async function fetchAndTagCategories(
  * @returns the number of satellites stored
  */
 export async function importSatelliteFile(text: string, tag: string): Promise<number> {
-  const data = text.includes('OBJECT_NAME,OBJECT_ID,EPOCH')
-    ? parseCSV(text)
-    : parseTLE(text);
+  const data = parseOrbitalText(text);
   if (data.length === 0) return 0;
   await mergeEntries(data, tag);
   return data.length;

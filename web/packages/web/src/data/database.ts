@@ -76,11 +76,10 @@ export async function mergeEntries(entries: OrbitalData[], category: string): Pr
 
   await db.transaction('rw', db.entries, async () => {
     const existing = await db.entries.bulkGet(valid.map(e => e.catnum));
-    const existingMap = new Map(existing.filter(Boolean).map(e => [e!.catnum, e!]));
 
     await db.entries.bulkPut(
-      valid.map((data) => {
-        const prev = existingMap.get(data.catnum);
+      valid.map((data, index) => {
+        const prev = existing[index];
         const categories = prev
           ? [...new Set([...prev.categories, category])]
           : [category];

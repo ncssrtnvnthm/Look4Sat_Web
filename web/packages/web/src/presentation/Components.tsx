@@ -68,7 +68,7 @@ export function SwipeableItem({
       role="button"
       tabIndex={0}
       onKeyDown={(e) => {
-        if (onClick && (e.key === 'Enter' || e.key === ' ')) {
+        if (onClick && e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
           e.preventDefault();
           onClick();
         }

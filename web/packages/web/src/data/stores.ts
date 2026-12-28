@@ -17,7 +17,7 @@ const DEFAULT_OTHER: OtherSettings = {
   stateOfLightTheme: false,
   stateOfNightMode: false,
   shouldSeeWarning: true,
-  shouldSeeWhatsNew: true,
+  shouldSeeWhatsNew: false,
   timeOffsetMinutes: 0,
 };
 
@@ -54,7 +54,7 @@ interface SelectedState {
   viewedSatIndex: number;
   setSelectedIds: (ids: number[]) => void;
   setSelectedTypes: (types: string[]) => void;
-  setViewedSatIndex: (index: number) => void;
+  viewSatellite: (catnum: number) => void;
 }
 
 export interface SettingsState {
@@ -63,6 +63,7 @@ export interface SettingsState {
   passesSettings: PassesSettings;
   dataSourcesSettings: DataSourcesSettings;
   stationPosition: GeoPos;
+  hasStation: boolean;
   databaseState: DatabaseState;
   appVersionName: string;
 
@@ -78,13 +79,18 @@ export interface SettingsState {
 
 export const useSelectedStore = create<SelectedState>()(
   persist(
-    (set) => ({
+    (set, get) => ({
       selectedIds: [],
       selectedTypes: [],
       viewedSatIndex: 0,
       setSelectedIds: (ids) => set({ selectedIds: ids }),
       setSelectedTypes: (types) => set({ selectedTypes: types }),
-      setViewedSatIndex: (index) => set({ viewedSatIndex: index }),
+      viewSatellite: (catnum) => {
+        // The map and radar can have fewer entries than the persisted selection.
+        const { selectedIds, viewedSatIndex } = get();
+        const index = selectedIds.indexOf(catnum);
+        if (index >= 0 && index !== viewedSatIndex) set({ viewedSatIndex: index });
+      },
     }),
     { name: 'look4sat-selected' },
   ),
@@ -101,6 +107,7 @@ export function migrateSettings(persisted: unknown, current: SettingsState): Set
   return {
     ...current,
     ...p,
+    hasStation: p.hasStation ?? Boolean(p.stationPosition?.latitude || p.stationPosition?.longitude),
     dataSourcesSettings: { ...DEFAULT_DATA_SOURCES, ...p.dataSourcesSettings },
     otherSettings: { ...DEFAULT_OTHER, ...p.otherSettings },
     passesSettings: { ...DEFAULT_PASSES, ...p.passesSettings },
@@ -114,6 +121,7 @@ export const useSettingsStore = create<SettingsState>()(
       passesSettings: DEFAULT_PASSES,
       dataSourcesSettings: DEFAULT_DATA_SOURCES,
       stationPosition: DEFAULT_POSITION,
+      hasStation: false,
       databaseState: DEFAULT_DATABASE_STATE,
       appVersionName: '4.4.3',
 
@@ -121,7 +129,7 @@ export const useSettingsStore = create<SettingsState>()(
         set((s) => ({ otherSettings: transform(s.otherSettings) })),
       setPassesSettings: (settings) => set({ passesSettings: settings }),
       updateDataSourcesSettings: (settings) => set({ dataSourcesSettings: settings }),
-      setStationPosition: (pos) => set({ stationPosition: pos }),
+      setStationPosition: (pos) => set({ stationPosition: pos, hasStation: true }),
       updateDatabaseState: (state) => set({ databaseState: state }),
     }),
     {

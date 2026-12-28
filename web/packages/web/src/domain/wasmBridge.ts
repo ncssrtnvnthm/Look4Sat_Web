@@ -1,8 +1,9 @@
 // ── Wasm bridge: calls Kotlin/JS SGP4 functions exposed as globals ──
-// domain.js is loaded via <script> in index.html — UMD bundle sets window.*
+// The UMD bundle is shared by the first requests for passes, radar or the map.
 // (built from web/packages/domain/src/jsMain — see JsBridge.kt).
 
-import type { WasmOrbitalPos, WasmSunPosition, WasmMoonPosition, WasmPass, WasmTrackPoint, WasmSunTimes } from './wasmTypes';
+import type { OrbitalPass } from './types';
+import type { WasmOrbitalPos, WasmSunPosition, WasmMoonPosition, WasmTrackPoint, WasmSunTimes } from './wasmTypes';
 
 interface WasmModule {
   look4satGetPosition(orbitalDataJson: string, lat: number, lon: number, alt: number, timeMs: number): string;
@@ -13,40 +14,29 @@ interface WasmModule {
   look4satGetTrack(orbitalDataJson: string, lat: number, lon: number, alt: number, startTimeMs: number, endTimeMs: number, stepMs: number): string;
 }
 
-function getWasmNow(): WasmModule | null {
-  const w = window as unknown as Record<string, unknown>;
-  const domainMod = w['domain'];
-  if (!domainMod || typeof domainMod !== 'object') return null;
-
-  let obj: unknown = domainMod;
-  for (const part of ['com', 'rtbishop', 'look4sat', 'core', 'domain']) {
-    if (obj && typeof obj === 'object') {
-      obj = (obj as Record<string, unknown>)[part];
-    } else return null;
+declare global {
+  interface Window {
+    domain?: { com: { rtbishop: { look4sat: { core: { domain: WasmModule } } } } };
   }
-
-  if (obj && typeof obj === 'object') {
-    const ns = obj as Record<string, unknown>;
-    if (typeof ns.look4satGetPosition === 'function') return ns as unknown as WasmModule;
-  }
-  return null;
 }
 
-function waitForWasm(): Promise<WasmModule | null> {
-  return new Promise((resolve) => {
-    const existing = getWasmNow();
-    if (existing) { resolve(existing); return; }
-    let attempts = 0;
-    const iv = setInterval(() => {
-      const w = getWasmNow();
-      if (w) { clearInterval(iv); resolve(w); return; }
-      if (++attempts > 50) { clearInterval(iv); console.warn('[wasm] SGP4/SDP4 load timed out'); resolve(null); }
-    }, 100);
+let loading: Promise<WasmModule | null> | undefined;
+
+export function loadOrbitEngine(): Promise<WasmModule | null> {
+  loading ??= new Promise((resolve) => {
+    const script = document.createElement('script');
+    script.src = `${import.meta.env.BASE_URL}wasm/domain.js`;
+    const finish = () => {
+      const module = window.domain?.com?.rtbishop?.look4sat?.core?.domain;
+      if (!module) loading = undefined; // Allow a later refresh to retry.
+      script.remove();
+      resolve(module ?? null);
+    };
+    script.onload = finish;
+    script.onerror = finish;
+    document.head.append(script);
   });
-}
-
-function getWasm(): Promise<WasmModule | null> {
-  return waitForWasm();
+  return loading;
 }
 
 // ── Public API — direct calls (no worker) ──
@@ -54,7 +44,7 @@ function getWasm(): Promise<WasmModule | null> {
 export async function getPosition(
   orbitalDataJson: string, lat: number, lon: number, alt: number, timeMs: number,
 ): Promise<{ type: 'getPosition'; result: WasmOrbitalPos | null } | { type: 'error' }> {
-  const w = await getWasm();
+  const w = await loadOrbitEngine();
   if (!w) return { type: 'error' };
   try {
     const json = w.look4satGetPosition(orbitalDataJson, lat, lon, alt, timeMs);
@@ -71,7 +61,7 @@ export async function getPosition(
 }
 
 export async function getSunPosition(lat: number, lon: number, timeMs: number) {
-  const w = await getWasm();
+  const w = await loadOrbitEngine();
   if (!w) return { type: 'error' as const };
   try {
     const result: WasmSunPosition = JSON.parse(w.look4satGetSunPosition(lat, lon, timeMs));
@@ -80,7 +70,7 @@ export async function getSunPosition(lat: number, lon: number, timeMs: number) {
 }
 
 export async function getMoonPosition(lat: number, lon: number, timeMs: number) {
-  const w = await getWasm();
+  const w = await loadOrbitEngine();
   if (!w) return { type: 'error' as const };
   try {
     const result: WasmMoonPosition = JSON.parse(w.look4satGetMoonPosition(lat, lon, timeMs));
@@ -90,7 +80,7 @@ export async function getMoonPosition(lat: number, lon: number, timeMs: number) 
 
 /** Next sunrise/sunset (epoch ms) for the observer from a start time. */
 export async function getSunTimes(lat: number, lon: number, timeMs: number) {
-  const w = await getWasm();
+  const w = await loadOrbitEngine();
   if (!w) return { type: 'error' as const };
   try {
     const result: WasmSunTimes = JSON.parse(w.look4satGetSunTimes(lat, lon, timeMs));
@@ -102,11 +92,11 @@ export async function calculatePasses(
   orbitalDataJson: string, lat: number, lon: number, alt: number,
   startTimeMs: number, endTimeMs: number, minElevation: number,
 ) {
-  const w = await getWasm();
+  const w = await loadOrbitEngine();
   if (!w) return { type: 'error' as const };
   try {
     const json = w.look4satCalculatePasses(orbitalDataJson, lat, lon, alt, startTimeMs, endTimeMs, minElevation);
-    const parsed = JSON.parse(json) as { passes: WasmPass[] };
+    const parsed = JSON.parse(json) as { passes: OrbitalPass[] };
     return { type: 'calculatePasses' as const, result: parsed.passes };
   } catch (e) {
     console.error('[wasm] calculatePasses error:', e);
@@ -119,7 +109,7 @@ export async function getTrack(
   orbitalDataJson: string, lat: number, lon: number, alt: number,
   startTimeMs: number, endTimeMs: number, stepMs: number,
 ) {
-  const w = await getWasm();
+  const w = await loadOrbitEngine();
   if (!w) return { type: 'error' as const };
   try {
     const json = w.look4satGetTrack(orbitalDataJson, lat, lon, alt, startTimeMs, endTimeMs, stepMs);

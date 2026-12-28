@@ -58,22 +58,7 @@ async function fetchPasses(
     orbitalDataJson, lat, lon, alt,
     now, endTime, minElevation,
   );
-  if (resp.type === 'calculatePasses') {
-    return resp.result.map((wp) => ({
-      aosTime: wp.aosTime,
-      aosAzimuth: wp.aosAzimuth,
-      losTime: wp.losTime,
-      losAzimuth: wp.losAzimuth,
-      altitude: wp.altitude,
-      maxElevation: wp.maxElevation,
-      catNum: wp.catNum,
-      name: wp.name,
-      isDeepSpace: wp.isDeepSpace,
-      progress: 0,
-      hasDecayed: wp.hasDecayed,
-    }));
-  }
-  return [];
+  return resp.type === 'calculatePasses' ? resp.result : [];
 }
 
 export const useRadarStore = create<RadarState>()((set, get) => ({
@@ -99,10 +84,11 @@ export const useRadarStore = create<RadarState>()((set, get) => ({
   startRadar: () => {
     const { _ticking } = get();
     if (_ticking) return; // already running
-    set({ _ticking: true });
+    const token = ++tickToken;
 
     const settings = useSettingsStore.getState();
     set({
+      _ticking: true,
       shouldShowSweep: settings.otherSettings.stateOfSweep,
       shouldUseCompass: settings.otherSettings.stateOfSensors,
     });
@@ -111,7 +97,7 @@ export const useRadarStore = create<RadarState>()((set, get) => ({
     const selectedIds = useSelectedStore.getState().selectedIds;
     if (selectedIds.length > 0) {
       getEntriesWithIds(selectedIds).then(async (entries) => {
-        if (entries.length > 0 && get()._ticking) {
+        if (entries.length > 0 && token === tickToken) {
           // viewedSatIndex indexes into selectedIds; match by catalog number so
           // entries missing from the DB don't shift the selection (m11).
           const viewedId = selectedIds[Math.min(useSelectedStore.getState().viewedSatIndex, selectedIds.length - 1)];
@@ -141,7 +127,10 @@ export const useRadarStore = create<RadarState>()((set, get) => ({
   },
 
   stopRadar: () => {
-    set({ _ticking: false });
+    set({
+      _ticking: false, _satellites: [], _orbitalDataJson: null, _upcomingPasses: [], _radios: [],
+      currentPass: null, currentTime: '--:--:--', orbitalPos: null, satTrack: [],
+    });
     tickToken++; // invalidate any pending/in-flight ticks
     trackToken++; // invalidate any in-flight track computation
     stopCompassSensor();
@@ -189,8 +178,11 @@ export const useRadarStore = create<RadarState>()((set, get) => ({
   selectSatellite: async (index: number) => {
     const satellites = get()._satellites;
     if (index < 0 || index >= satellites.length) return;
-    useSelectedStore.getState().setViewedSatIndex(index);
-    set({ _satIndex: index, orbitalPos: null, satTrack: [], currentPass: null });
+    useSelectedStore.getState().viewSatellite(satellites[index].catnum);
+    set({
+      _satIndex: index, _orbitalDataJson: null, _radios: [],
+      orbitalPos: null, satTrack: [], currentPass: null, currentTime: '--:--:--',
+    });
     await selectAndLoadSat(satellites[index]);
   },
 }));
@@ -211,22 +203,9 @@ async function computeRadarTrack(
   for (let t = aosTime; t <= losTime; t += stepMs) {
     try {
       const resp = await getPosition(orbitalDataJson, lat, lon, alt, t);
+      if (token !== trackToken) return;
       if (resp.type === 'getPosition' && resp.result) {
-        track.push({
-          azimuth: resp.result.azimuth,
-          elevation: resp.result.elevation,
-          latitude: resp.result.latitude,
-          longitude: resp.result.longitude,
-          altitude: resp.result.altitude,
-          distance: resp.result.distance,
-          distanceRate: resp.result.distanceRate,
-          theta: resp.result.theta,
-          time: t,
-          phase: resp.result.phase,
-          eclipseDepth: resp.result.eclipseDepth,
-          eclipsed: resp.result.eclipsed,
-          aboveHorizon: resp.result.aboveHorizon,
-        });
+        track.push({ ...resp.result, time: t });
       }
     } catch { /* skip */ }
   }
@@ -236,13 +215,15 @@ async function computeRadarTrack(
 
 /** Load passes and radios for a satellite, then start ticking. */
 async function selectAndLoadSat(sat: OrbitalData) {
-  trackToken++; // cancel any in-flight track for a previously selected satellite
+  const token = ++trackToken;
   const orbitalDataJson = JSON.stringify(sat);
   const { latitude, longitude, altitude } = useSettingsStore.getState().stationPosition;
   const [passes, radios] = await Promise.all([
     fetchPasses(orbitalDataJson, latitude, longitude, altitude),
     getRadiosWithId(sat.catnum),
   ]);
+  if (token !== trackToken) return;
+  if (!passes.length) nextPassCheck = Date.now() + 60000;
   useRadarStore.setState({
     _orbitalDataJson: orbitalDataJson,
     _upcomingPasses: passes,
@@ -258,6 +239,7 @@ async function selectAndLoadSat(sat: OrbitalData) {
 // (navigation away/back, StrictMode remounts) can never run two loops.
 
 let tickToken = 0;
+let nextPassCheck = 0;
 
 function scheduleTick() {
   const token = tickToken;
@@ -282,42 +264,25 @@ async function runTick() {
     return;
   }
 
-  // No pass scheduled — refetch so a pass appearing in the rolling window is
-  // picked up instead of dead-ending permanently (M1).
-  if (!currentPass) {
-    const fresh = await fetchPasses(_orbitalDataJson, latitude, longitude, altitude);
-    if (token !== tickToken) return;
-    const nextPass = fresh[0] || null;
-    useRadarStore.setState({
-      currentPass: nextPass,
-      _upcomingPasses: fresh,
-      currentTime: nextPass ? formatTimer(nextPass.aosTime - now) : '--:--:--',
-      isTimeAos: true,
-      orbitalPos: null,
-      satTrack: [],
-    });
+  // An empty rolling window only needs a new prediction once a minute.
+  if (!currentPass && Date.now() < nextPassCheck) {
     scheduleTick();
     return;
   }
 
-  const { aosTime, losTime } = currentPass;
-
-  // If current pass ended, advance to next real pass or refetch
-  if (now > losTime) {
-    let upcoming = state._upcomingPasses;
-    // Remove expired passes
-    while (upcoming.length > 0 && upcoming[0].losTime <= now) {
-      upcoming = upcoming.slice(1);
-    }
-    // Refetch if running low — keep passes still in the air (losTime > now),
-    // because the bridge reports a pass already in progress with aosTime = now,
-    // which a strict `aosTime > now` filter would wrongly drop (M1).
+  if (!currentPass || now >= currentPass.losTime) {
+    let upcoming = filterUpcomingPasses(state._upcomingPasses, now);
     if (upcoming.length < 2) {
       const fresh = await fetchPasses(_orbitalDataJson, latitude, longitude, altitude);
       if (token !== tickToken) return;
+      if (_orbitalDataJson !== get()._orbitalDataJson) {
+        scheduleTick();
+        return;
+      }
       upcoming = filterUpcomingPasses(fresh, now);
     }
-    const nextPass = upcoming[0] || null;
+    const nextPass = upcoming[0] ?? null;
+    if (!nextPass) nextPassCheck = Date.now() + 60000;
     useRadarStore.setState({
       currentPass: nextPass,
       _upcomingPasses: upcoming,
@@ -330,6 +295,7 @@ async function runTick() {
     return;
   }
 
+  const { aosTime, losTime } = currentPass;
   // Before AOS — countdown
   if (now < aosTime) {
     useRadarStore.setState({
@@ -355,21 +321,7 @@ async function runTick() {
       useRadarStore.setState({
         currentTime: formatTimer(losTime - now),
         isTimeAos: false,
-        orbitalPos: {
-          azimuth: pos.azimuth,
-          elevation: pos.elevation,
-          latitude: pos.latitude,
-          longitude: pos.longitude,
-          altitude: pos.altitude,
-          distance: pos.distance,
-          distanceRate: pos.distanceRate,
-          theta: pos.theta,
-          time: now,
-          phase: pos.phase,
-          eclipseDepth: pos.eclipseDepth,
-          eclipsed: pos.eclipsed,
-          aboveHorizon: pos.aboveHorizon,
-        },
+        orbitalPos: { ...pos, time: now },
       });
     }
   } catch (err) {

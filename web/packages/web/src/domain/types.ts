@@ -56,7 +56,6 @@ export interface OrbitalPass {
   catNum: number;
   name: string;
   isDeepSpace: boolean;
-  progress: number;
   hasDecayed: boolean;
 }
 

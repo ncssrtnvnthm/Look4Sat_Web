@@ -9,6 +9,14 @@ const CSV_ROW = (name: string, id: string, epoch: string, catnum: number) =>
   `${name},${id},${epoch},15.5,.0005,51.64,120.0,60.0,90.0,0,U,${catnum},999,8172,.0001,0,0`;
 
 describe('parseCSV', () => {
+  it('reads reordered columns and epochs just after midnight', () => {
+    const header = 'NORAD_CAT_ID,OBJECT_NAME,EPOCH,MEAN_MOTION,ECCENTRICITY,INCLINATION,RA_OF_ASC_NODE,ARG_OF_PERICENTER,MEAN_ANOMALY';
+    const [sat] = parseCSV([header, '100001,A,2026-01-01T00:00:00.001Z,15,.001,51,120,60,90'].join('\n'));
+    expect(sat.catnum).toBe(100001);
+    expect(sat.epoch).toBeCloseTo(26001 + 0.001 / 86400, 10);
+    expect(sat.bstar).toBe(0);
+  });
+
   it('parses a Celestrak OMM/CSV row into OrbitalData', () => {
     const text = [CSV_HEADER, CSV_ROW('ISS (ZARYA)', '1998-067A', '2026-08-31T01:02:28.311936', 25544)].join('\n');
     const [sat] = parseCSV(text);
@@ -57,6 +65,12 @@ describe('parseTLE', () => {
   const TLE = `ISS (ZARYA)
 1 25544U 98067A   26243.50000000  .00016717  00000-0  10270-3 0  9995
 2 25544  51.6400 120.0000 0005000  60.0000  90.0000 15.50000000000000`;
+
+  it('decodes Alpha-5 IDs and positive BSTAR exponents', () => {
+    const [sat] = parseTLE(TLE.replaceAll('25544', 'J1234').replace('10270-3', '10270+1'));
+    expect(sat.catnum).toBe(181234);
+    expect(sat.bstar).toBeCloseTo(1.027, 10);
+  });
 
   it('parses a 3-line TLE into OrbitalData', () => {
     const [sat] = parseTLE(TLE);

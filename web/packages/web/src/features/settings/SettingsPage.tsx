@@ -14,7 +14,7 @@ import { db } from '../../data/database';
 import styles from './SettingsPage.module.css';
 import buttons from '../../presentation/buttons.module.css';
 
-export function SettingsPage() {
+export default function SettingsPage() {
   const store = useSettingsStore();
   const { otherSettings, stationPosition, databaseState, dataSourcesSettings } = store;
   const [updateMsg, setUpdateMsg] = useState<string | null>(null);

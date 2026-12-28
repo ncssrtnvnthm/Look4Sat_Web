@@ -1,8 +1,13 @@
-import { useEffect, useState } from 'react';
+import { memo, useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { QuickStart } from './QuickStart';
 import { TopBar, TimerRow, SwipeableItem } from '../../presentation/Components';
 import { usePassesStore, formatSunTime } from './passesStore';
 import { useSettingsStore, useSelectedStore } from '../../data/stores';
-import { formatPassTime, groupPassesByDate } from '../../lib/time';
+import type { OrbitalPass } from '../../domain/types';
+import type { WasmSunTimes } from '../../domain/wasmTypes';
+import { getSunTimes } from '../../domain/wasmBridge';
+import { formatTimer, formatPassTime, groupPassesByDate } from '../../lib/time';
 import { noradUrl } from '../../lib/noradUrl';
 import { buildPassesIcs, downloadIcs } from '../../lib/ics';
 import styles from './PassesPage.module.css';
@@ -11,49 +16,45 @@ import buttons from '../../presentation/buttons.module.css';
 export function PassesPage() {
   const store = usePassesStore();
   const isUtc = useSettingsStore((s) => s.otherSettings.stateOfUtc);
-  const grouped = groupPassesByDate(store.itemsList, isUtc);
+  const hasStation = useSettingsStore((s) => s.hasStation);
+  const count = useSettingsStore((s) => s.databaseState.numberOfSatellites);
+  const hasSelection = useSelectedStore((s) => s.selectedIds.length > 0);
+  const needsSetup = !hasStation || !count || !hasSelection;
   const activePass = store.selectedPass ?? store.nextPass;
-
-  // Filter dialog drafts — applied only on "Apply & Refresh".
-  const [draftHours, setDraftHours] = useState(store.hours);
-  const [draftElevation, setDraftElevation] = useState(store.elevation);
-  const [draftDeepSpace, setDraftDeepSpace] = useState(store.showDeepSpace);
-  const [draftModes, setDraftModes] = useState<string[]>(store.modes);
+  const beforeStart = activePass != null && store.now < activePass.aosTime;
+  const nextStart = store.itemsList.find((p) => p.aosTime > store.now)?.aosTime ?? Infinity;
+  const station = useSettingsStore((s) => s.stationPosition);
+  const [sunTimes, setSunTimes] = useState<WasmSunTimes | null>(null);
 
   useEffect(() => {
-    if (store.isPassesDialogShown) {
-      setDraftHours(store.hours);
-      setDraftElevation(store.elevation);
-      setDraftDeepSpace(store.showDeepSpace);
-      setDraftModes(store.modes);
-    }
-  }, [store.isPassesDialogShown]); // eslint-disable-line react-hooks/exhaustive-deps
+    setSunTimes(null);
+    if (!activePass || needsSetup) return;
+    let cancelled = false;
+    getSunTimes(station.latitude, station.longitude, activePass.aosTime - 86400000).then((response) => {
+      if (!cancelled && response.type === 'getSunTimes') setSunTimes(response.result);
+    });
+    return () => { cancelled = true; };
+  }, [activePass, station, needsSetup]);
 
-  const handlePassClick = (catNum: number) => {
-    store.selectPass(catNum);
-    const selectedIds = useSelectedStore.getState().selectedIds;
-    const idx = selectedIds.indexOf(catNum);
-    if (idx >= 0) {
-      useSelectedStore.getState().setViewedSatIndex(idx);
-    }
-  };
+  const filters = useSettingsStore((s) => s.passesSettings);
+  const [draft, setDraft] = useState(filters);
 
-  const handleExport = () => {
-    const passes = store.itemsList.map((p) => ({
-      name: p.name,
-      catNum: p.catNum,
-      aosTime: p.aosTime,
-      losTime: p.losTime,
-      maxElevation: p.maxElevation,
-    }));
-    downloadIcs(buildPassesIcs(passes));
-  };
+  function openFilters() {
+    setDraft(filters);
+    store.togglePassesDialog();
+  }
 
   useEffect(() => {
+    if (needsSetup) return;
     store.refreshPasses();
     const id = window.setInterval(() => store.tickTimers(), 1000);
-    return () => clearInterval(id);
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+    return () => {
+      clearInterval(id);
+      store.cancelRefresh();
+    };
+  }, [needsSetup]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  if (needsSetup) return <QuickStart />;
 
   return (
     <div className={styles.page}>
@@ -61,10 +62,10 @@ export function PassesPage() {
         title="Passes"
         actions={
           <>
-            <button className={buttons.actionBtn} onClick={handleExport} title="Export passes to calendar (.ics)">
+            <button className={buttons.actionBtn} onClick={() => downloadIcs(buildPassesIcs(store.itemsList))} title="Export passes to calendar (.ics)">
               ⬇
             </button>
-            <button className={buttons.actionBtn} onClick={store.togglePassesDialog}>
+            <button className={buttons.actionBtn} onClick={openFilters}>
               Filter
             </button>
             <button className={buttons.actionBtn} onClick={store.refreshPasses}>
@@ -76,7 +77,7 @@ export function PassesPage() {
 
       {/* Next pass countdown */}
       {activePass && (
-        <div className={styles.nextPass} onClick={store.selectedPass ? store.resetSelectedPass : undefined} style={store.selectedPass ? { cursor: 'pointer' } : undefined}>
+        <div className={styles.nextPass} onClick={store.selectedPass ? () => store.selectPass(null) : undefined} style={store.selectedPass ? { cursor: 'pointer' } : undefined}>
           <div className={styles.nextPassName}>
             {activePass.name}
             {store.selectedPass && (
@@ -86,9 +87,9 @@ export function PassesPage() {
             )}
           </div>
           <TimerRow
-            time={store.nextTime}
-            isAos={store.isNextTimeAos}
-            label={store.isNextTimeAos ? 'Next AOS in' : 'Next LOS in'}
+            time={formatTimer((beforeStart ? activePass.aosTime : activePass.losTime) - store.now)}
+            isAos={beforeStart}
+            label={beforeStart ? 'Pass starts in' : 'Pass ends in'}
           />
           <div className={styles.nextPassDetails}>
             <span>Max elev: {activePass.maxElevation.toFixed(0)}°</span>
@@ -96,9 +97,9 @@ export function PassesPage() {
               {formatPassTime(activePass.aosTime, isUtc)} →{' '}
               {formatPassTime(activePass.losTime, isUtc)}
             </span>
-            {store.sunTimes && (
+            {sunTimes && (
               <span className={styles.sunTimes} title="Sunrise / sunset on the pass day (civil twilight)">
-                ☀ ↑{formatSunTime(store.sunTimes.sunrise, isUtc)} ↓{formatSunTime(store.sunTimes.sunset, isUtc)}
+                ☀ ↑{formatSunTime(sunTimes.sunrise, isUtc)} ↓{formatSunTime(sunTimes.sunset, isUtc)}
               </span>
             )}
           </div>
@@ -138,50 +139,18 @@ export function PassesPage() {
 
       {/* Pass list grouped by date */}
       <div className={styles.list}>
-        {Object.entries(grouped).map(([date, passes]) => (
-          <div key={date} className={styles.group}>
-            <div className={styles.groupHeader}>{date}</div>
-            {passes.map((pass) => (
-              <SwipeableItem key={`${pass.catNum}-${pass.aosTime}`}>
-                <div className={styles.passRow} onClick={() => handlePassClick(pass.catNum)} style={{ cursor: 'pointer' }}>
-                  <div className={styles.passInfo}>
-                    <span className={styles.passName}>
-                      {pass.name}{' '}
-                      <a
-                        href={noradUrl(pass.catNum)}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className={styles.noradLink}
-                        title="View on N2YO"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        #{pass.catNum}
-                      </a>
-                    </span>
-                    <span className={styles.passTimes}>
-                      {formatPassTime(pass.aosTime, isUtc)} →{' '}
-                      {formatPassTime(pass.losTime, isUtc)}
-                    </span>
-                  </div>
-                  <div className={styles.passElev}>
-                    {pass.maxElevation.toFixed(0)}°
-                  </div>
-                </div>
-                {pass.progress > 0 && pass.progress < 1 && (
-                  <div className={styles.progressBar}>
-                    <div
-                      className={styles.progressFill}
-                      style={{ width: `${pass.progress * 100}%` }}
-                    />
-                  </div>
-                )}
-              </SwipeableItem>
-            ))}
+        {store.calculationFailed && (
+          <div className={styles.warning} role="alert">
+            Could not calculate all passes.
+            <button className={buttons.actionBtn} onClick={store.refreshPasses}>Retry</button>
           </div>
-        ))}
-        {!store.isRefreshing && store.itemsList.length === 0 && (
+        )}
+        <PassGroups items={store.itemsList} isUtc={isUtc} nextStart={nextStart} />
+        {!store.isRefreshing && !store.calculationFailed && store.itemsList.length === 0 && (
           <div className={styles.empty}>
-            No passes found. Select satellites and configure filters.
+            <p>No passes match your filters in the next {filters.hoursAhead} hours.</p>
+            <button className={buttons.actionBtn} onClick={openFilters}>Adjust filters</button>{' '}
+            <Link className={buttons.actionBtn} to="/satellites">Choose satellites</Link>
           </div>
         )}
       </div>
@@ -196,28 +165,28 @@ export function PassesPage() {
               <span>Include deep-space satellites</span>
               <input
                 type="checkbox"
-                checked={draftDeepSpace}
-                onChange={(e) => setDraftDeepSpace(e.target.checked)}
+                checked={draft.showDeepSpace}
+                onChange={(e) => setDraft({ ...draft, showDeepSpace: e.target.checked })}
               />
             </label>
 
             <div className={styles.dialogRow}>
-              <span>Min elevation: {draftElevation}°</span>
+              <span>Min elevation: {draft.minElevation}°</span>
               <input
                 type="range"
                 min="0"
                 max="60"
                 step="1"
-                value={draftElevation}
-                onChange={(e) => setDraftElevation(Number(e.target.value))}
+                value={draft.minElevation}
+                onChange={(e) => setDraft({ ...draft, minElevation: Number(e.target.value) })}
               />
             </div>
 
             <div className={styles.dialogRow}>
-              <span>Time window: {draftHours}h</span>
+              <span>Time window: {draft.hoursAhead}h</span>
               <select
-                value={draftHours}
-                onChange={(e) => setDraftHours(Number(e.target.value))}
+                value={draft.hoursAhead}
+                onChange={(e) => setDraft({ ...draft, hoursAhead: Number(e.target.value) })}
               >
                 {[1, 2, 4, 8, 12, 24, 48, 72, 96, 120, 144, 168, 192, 216, 240].map((h) => (
                   <option key={h} value={h}>{h}h</option>
@@ -233,13 +202,14 @@ export function PassesPage() {
                     <label key={mode} className={styles.modeLabel}>
                       <input
                         type="checkbox"
-                        checked={draftModes.includes(mode)}
+                        checked={draft.selectedModes.includes(mode)}
                         onChange={(e) => {
-                          setDraftModes((prev) =>
-                            e.target.checked
-                              ? [...prev, mode]
-                              : prev.filter((m) => m !== mode),
-                          );
+                          setDraft({
+                            ...draft,
+                            selectedModes: e.target.checked
+                              ? [...draft.selectedModes, mode]
+                              : draft.selectedModes.filter((m) => m !== mode),
+                          });
                         }}
                       />
                       {mode}
@@ -256,8 +226,7 @@ export function PassesPage() {
               <button
                 className={`${styles.dialogBtn} ${styles.dialogBtnPrimary}`}
                 onClick={() => {
-                  store.filterPasses(draftHours, draftElevation, draftDeepSpace);
-                  store.filterModes(draftModes);
+                  useSettingsStore.getState().setPassesSettings(draft);
                   store.refreshPasses();
                   store.togglePassesDialog();
                 }}
@@ -268,6 +237,60 @@ export function PassesPage() {
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+// Keep the list stable between pass boundaries while the countdown ticks.
+const PassGroups = memo(function PassGroups({ items, isUtc, nextStart }: {
+  items: OrbitalPass[];
+  isUtc: boolean;
+  nextStart: number;
+}) {
+  const selectPass = usePassesStore((s) => s.selectPass);
+  const grouped = groupPassesByDate(items, isUtc);
+  return Object.entries(grouped).map(([date, passes]) => (
+    <div key={date} className={styles.group}>
+      <div className={styles.groupHeader}>{date}</div>
+      {passes.map((pass) => (
+        <SwipeableItem key={`${pass.catNum}-${pass.aosTime}`} onClick={() => selectPass(pass)}>
+          <div className={styles.passRow}>
+            <div className={styles.passInfo}>
+              <span className={styles.passName}>
+                {pass.name}{' '}
+                <a
+                  href={noradUrl(pass.catNum)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className={styles.noradLink}
+                  title="View on N2YO"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  #{pass.catNum}
+                </a>
+              </span>
+              <span className={styles.passTimes}>
+                {formatPassTime(pass.aosTime, isUtc)} →{' '}
+                {formatPassTime(pass.losTime, isUtc)}
+              </span>
+            </div>
+            <div className={styles.passElev}>
+              {pass.maxElevation.toFixed(0)}°
+            </div>
+          </div>
+          {pass.aosTime < nextStart && <PassProgress pass={pass} />}
+        </SwipeableItem>
+      ))}
+    </div>
+  ));
+});
+
+function PassProgress({ pass }: { pass: OrbitalPass }) {
+  const now = usePassesStore((s) => s.now);
+  const progress = (now - pass.aosTime) / (pass.losTime - pass.aosTime);
+  return (
+    <div className={styles.progressBar}>
+      <div className={styles.progressFill} style={{ width: `${progress * 100}%` }} />
     </div>
   );
 }

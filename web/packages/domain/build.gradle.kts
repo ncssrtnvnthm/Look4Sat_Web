@@ -26,6 +26,11 @@ kotlin {
     }
 
     sourceSets {
+        commonMain {
+            kotlin.srcDir(rootProject.file("../core/domain/src/main/java/com/rtbishop/look4sat/core/domain/predict"))
+            // These two files have platform-specific implementations in commonMain.
+            kotlin.exclude("OrbitalData.kt", "OrbitalObject.kt")
+        }
         commonMain.dependencies {
             implementation(libs.kotlin.coroutines)
             implementation(libs.kotlin.serialization)

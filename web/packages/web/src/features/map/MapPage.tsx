@@ -2,8 +2,11 @@ import { useEffect, useState, useCallback } from 'react';
 import { MapContainer, TileLayer, Marker, Popup, Circle, Polyline, useMapEvents, useMap } from 'react-leaflet';
 import L from 'leaflet';
 import { TopBar } from '../../presentation/Components';
-import { useMapStore } from './mapStore';
-import { useSettingsStore } from '../../data/stores';
+import { useMapStore, startTrack } from './mapStore';
+import { getPosition } from '../../domain/wasmBridge';
+import type { GeoPos, OrbitalData } from '../../domain/types';
+import type { WasmOrbitalPos } from '../../domain/wasmTypes';
+import { getAdjustedTime, useSettingsStore } from '../../data/stores';
 import { SunTerminator } from './SunTerminator';
 import { noradUrl } from '../../lib/noradUrl';
 import styles from './MapPage.module.css';
@@ -75,9 +78,9 @@ function MapCenterSync({ center }: { center: [number, number] }) {
   return null;
 }
 
-export function MapPage() {
+export default function MapPage() {
   const store = useMapStore();
-  const { selectedSat, sunLat, sunLon, moonLat, moonLon, allSatellites, selectedIndex, satLat, satLon } = store;
+  const { selectedSat, sunLat, sunLon, moonLat, moonLon, allSatellites, selectedIndex } = store;
   const stationPosition = useSettingsStore((s) => s.stationPosition);
   const setStationPosition = useSettingsStore((s) => s.setStationPosition);
   const lightTheme = useSettingsStore((s) => s.otherSettings.stateOfLightTheme);
@@ -93,17 +96,14 @@ export function MapPage() {
     [setStationPosition],
   );
 
-  useEffect(() => {
-    store.initMap();
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const positionSet = useSettingsStore((s) => s.hasStation);
+  useEffect(store.initMap, [store.initMap]);
 
   useEffect(() => {
-    store.startTicking();
-    return () => store.stopTicking();
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+    if (selectedSat && positionSet) return startTrack(selectedSat, stationPosition);
+  }, [selectedSat, positionSet, stationPosition]);
 
   const station: [number, number] = [stationPosition.latitude, stationPosition.longitude];
-  const positionSet = stationPosition.latitude !== 0 || stationPosition.longitude !== 0;
   const center: [number, number] = positionSet ? station : [20, 0];
 
   // OSM standard tiles — free, no API key required (CARTO basemaps now require one).
@@ -129,7 +129,7 @@ export function MapPage() {
         <div className={styles.satToolbar}>
           <button
             className={buttons.actionBtn}
-            onClick={store.selectPrev}
+            onClick={() => store.selectSatellite(selectedIndex - 1)}
             aria-label="Previous satellite"
           >
             ◀
@@ -139,7 +139,7 @@ export function MapPage() {
           </span>
           <button
             className={buttons.actionBtn}
-            onClick={store.selectNext}
+            onClick={() => store.selectSatellite(selectedIndex + 1)}
             aria-label="Next satellite"
           >
             ▶
@@ -210,21 +210,8 @@ export function MapPage() {
           ))}
 
           {/* Satellite position + footprint */}
-          {selectedSat && satLat != null && satLon != null && isFinite(satLat) && isFinite(satLon) && (
-            <>
-              <Marker position={[satLat, satLon]} icon={satIcon}>
-                <Popup>
-                  🛰️ {selectedSat.name}<br />
-                  NORAD: <a href={noradUrl(selectedSat.catnum)} target="_blank" rel="noopener noreferrer">#{selectedSat.catnum}</a><br />
-                  Alt: {store.satAlt?.toFixed(0) ?? '?'} km
-                </Popup>
-              </Marker>
-              <Circle
-                center={[satLat, satLon]}
-                radius={footprintRadius(store.satAlt)}
-                pathOptions={{ color: '#4fc3f7', fillOpacity: 0.03, weight: 1 }}
-              />
-            </>
+          {selectedSat && positionSet && (
+            <SatellitePosition key={selectedSat.catnum} sat={selectedSat} station={stationPosition} />
           )}
         </MapContainer>
       </div>
@@ -245,5 +232,45 @@ export function MapPage() {
         </div>
       )}
     </div>
+  );
+}
+
+// Only the marker and footprint need to render on each position update.
+function SatellitePosition({ sat, station }: { sat: OrbitalData; station: GeoPos }) {
+  const [position, setPosition] = useState<WasmOrbitalPos | null>(null);
+  useEffect(() => {
+    const json = JSON.stringify(sat);
+    let stopped = false;
+    let timer: number;
+    async function update() {
+      const response = await getPosition(json, station.latitude, station.longitude, station.altitude, getAdjustedTime());
+      if (stopped) return;
+      if (response.type === 'getPosition') setPosition(response.result);
+      timer = window.setTimeout(update, 1000);
+    }
+    update();
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+    };
+  }, [sat, station]);
+
+  if (!position || !Number.isFinite(position.latitude) || !Number.isFinite(position.longitude)) return null;
+  const center = L.latLng(position.latitude, position.longitude).wrap();
+  return (
+    <>
+      <Marker position={center} icon={satIcon}>
+        <Popup>
+          🛰️ {sat.name}<br />
+          NORAD: <a href={noradUrl(sat.catnum)} target="_blank" rel="noopener noreferrer">#{sat.catnum}</a><br />
+          Alt: {position.altitude.toFixed(0)} km
+        </Popup>
+      </Marker>
+      <Circle
+        center={center}
+        radius={footprintRadius(position.altitude)}
+        pathOptions={{ color: '#4fc3f7', fillOpacity: 0.03, weight: 1 }}
+      />
+    </>
   );
 }

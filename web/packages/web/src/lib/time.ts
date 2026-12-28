@@ -9,28 +9,20 @@ export function formatTimer(ms: number): string {
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
-/** Format a timestamp as HH:MM:SS, in UTC or local time. */
+const localTime = new Intl.DateTimeFormat([], {
+  hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
+});
+const localDate = new Intl.DateTimeFormat([], { weekday: 'short', month: 'short', day: 'numeric' });
+const utcWeekday = new Intl.DateTimeFormat([], { weekday: 'short', timeZone: 'UTC' });
+const utcMonth = new Intl.DateTimeFormat([], { month: 'short', timeZone: 'UTC' });
+
 export function formatPassTime(ms: number, isUtc: boolean): string {
-  const date = new Date(ms);
-  return isUtc
-    ? date.toISOString().substring(11, 19)
-    : date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+  return isUtc ? new Date(ms).toISOString().substring(11, 19) : localTime.format(ms);
 }
 
-/** Format a timestamp as a short date (weekday + month + day), in UTC or local time. */
 export function formatDate(ms: number, isUtc: boolean): string {
-  const date = new Date(ms);
-  if (isUtc) {
-    // Build from UTC parts so the group header matches the UTC times shown in the list.
-    const weekday = date.toLocaleDateString([], { weekday: 'short', timeZone: 'UTC' });
-    const month = date.toLocaleDateString([], { month: 'short', timeZone: 'UTC' });
-    return `${weekday} ${month} ${date.getUTCDate()}`;
-  }
-  return date.toLocaleDateString([], {
-    weekday: 'short',
-    month: 'short',
-    day: 'numeric',
-  });
+  if (!isUtc) return localDate.format(ms);
+  return `${utcWeekday.format(ms)} ${utcMonth.format(ms)} ${new Date(ms).getUTCDate()}`;
 }
 
 /** Group passes by their AOS date (UTC or local, matching the times displayed). */

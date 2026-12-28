@@ -1,11 +1,12 @@
-import { useEffect } from 'react';
+import { memo, useEffect } from 'react';
 import { TopBar, SwipeableItem } from '../../presentation/Components';
 import { useSatellitesStore, getFilteredItems } from './satellitesStore';
+import type { SatItem } from '../../domain/types';
 import { noradUrl } from '../../lib/noradUrl';
 import styles from './SatellitesPage.module.css';
 import buttons from '../../presentation/buttons.module.css';
 
-export function SatellitesPage() {
+export default function SatellitesPage() {
   const store = useSatellitesStore();
   const filteredItems = getFilteredItems(store);
   const selectedCount = store.itemsList.filter((i) => i.isSelected).length;
@@ -97,39 +98,7 @@ export function SatellitesPage() {
       {/* List */}
       <div className={styles.list}>
         {filteredItems.map((item) => (
-          <SwipeableItem
-            key={item.catnum}
-            onClick={() => store.selectSingle(item.catnum, !item.isSelected)}
-          >
-            <div className={styles.itemRow}>
-              <input
-                type="checkbox"
-                checked={item.isSelected}
-                onClick={(e) => e.stopPropagation()}
-                onChange={() =>
-                  store.selectSingle(item.catnum, !item.isSelected)
-                }
-                className={styles.checkbox}
-              />
-              <div className={styles.itemInfo}>
-                <span className={styles.name}>{item.name}</span>
-                <div className={styles.catTags}>
-                  <a
-                    href={noradUrl(item.catnum)}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className={styles.catnum}
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    #{item.catnum}
-                  </a>
-                  {item.categories.slice(0, 2).map((cat) => (
-                    <span key={cat} className={styles.catTag}>{cat}</span>
-                  ))}
-                </div>
-              </div>
-            </div>
-          </SwipeableItem>
+          <SatelliteRow key={item.catnum} item={item} />
         ))}
         {!store.isLoading && filteredItems.length === 0 && (
           <div className={styles.empty}>
@@ -142,3 +111,37 @@ export function SatellitesPage() {
     </div>
   );
 }
+
+const SatelliteRow = memo(function SatelliteRow({ item }: { item: SatItem }) {
+  const toggle = () => useSatellitesStore.getState().selectSingle(item.catnum, !item.isSelected);
+  return (
+    <SwipeableItem onClick={toggle}>
+      <div className={styles.itemRow}>
+        <input
+          type="checkbox"
+          checked={item.isSelected}
+          onClick={(e) => e.stopPropagation()}
+          onChange={toggle}
+          className={styles.checkbox}
+        />
+        <div className={styles.itemInfo}>
+          <span className={styles.name}>{item.name}</span>
+          <div className={styles.catTags}>
+            <a
+              href={noradUrl(item.catnum)}
+              target="_blank"
+              rel="noopener noreferrer"
+              className={styles.catnum}
+              onClick={(e) => e.stopPropagation()}
+            >
+              #{item.catnum}
+            </a>
+            {item.categories.slice(0, 2).map((cat) => (
+              <span key={cat} className={styles.catTag}>{cat}</span>
+            ))}
+          </div>
+        </div>
+      </div>
+    </SwipeableItem>
+  );
+});

@@ -1,11 +1,13 @@
 .layout {
   display: flex;
   flex-direction: column;
+  min-width: 0;
   flex: 1;
   min-height: 0;
 }
 
 .content {
+  min-width: 0;
   flex: 1;
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
@@ -32,7 +34,8 @@
   align-items: center;
   background: var(--color-surface-container);
   border-top: 1px solid var(--color-outline);
-  padding: 4px 0;
+  padding: 6px 4px;
+  flex-shrink: 0;
   min-height: 56px;
 }
 
@@ -41,23 +44,25 @@
   flex-direction: column;
   align-items: center;
   gap: 2px;
-  padding: 4px 12px;
+  flex: 1;
+  min-width: 0;
+  padding: 7px 0;
   border-radius: 16px;
   text-decoration: none;
   color: var(--color-on-surface-variant);
-  font-size: 11px;
+  font-size: clamp(10px, 2.85vw, 12px);
   transition: color 0.2s, background-color 0.2s;
   -webkit-tap-highlight-color: transparent;
 }
 
 .navItem.active {
   color: var(--color-primary);
-  background-color: rgba(123, 159, 212, 0.12);
+  background-color: color-mix(in srgb, var(--color-primary) 13%, transparent);
 }
 
 .icon {
-  font-size: 22px;
-  line-height: 1;
+  width: 23px;
+  height: 23px;
 }
 
 .label {
@@ -76,12 +81,13 @@
     border-top: none;
     border-right: 1px solid var(--color-outline);
     padding: 12px 4px;
-    min-width: 72px;
-    width: 72px;
+    min-width: 84px;
+    width: 84px;
   }
 
   .navItem {
-    padding: 8px 4px;
+    flex: none;
+    padding: 12px 4px;
     width: 100%;
   }
 }
