@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { TopBar } from '../../presentation/Components';
-import { useSettingsStore } from '../../data/stores';
+import { isStationAltitude, useSettingsStore } from '../../data/stores';
 import {
   fetchAndStoreSatelliteData,
   fetchTransceivers,
@@ -171,7 +171,7 @@ export default function SettingsPage() {
                   });
                   setManualLat(pos.coords.latitude.toFixed(6));
                   setManualLon(pos.coords.longitude.toFixed(6));
-                  setManualAlt(String(Math.round(pos.coords.altitude ?? 0)));
+                  setManualAlt(String(Math.round(useSettingsStore.getState().stationPosition.altitude)));
                   setGpsMsg(
                     `Position set: ${pos.coords.latitude.toFixed(4)}°, ${pos.coords.longitude.toFixed(4)}°`,
                   );
@@ -227,13 +227,17 @@ export default function SettingsPage() {
                 onClick={() => {
                   const lat = parseFloat(manualLat);
                   const lon = parseFloat(manualLon);
-                  const alt = parseFloat(manualAlt) || 0;
+                  const alt = Number(manualAlt);
                   if (isNaN(lat) || isNaN(lon)) {
                     setGpsMsg('Enter valid numeric latitude and longitude.');
                     return;
                   }
                   if (lat < -90 || lat > 90 || lon < -180 || lon > 180) {
                     setGpsMsg('Latitude must be between -90 and 90, longitude between -180 and 180.');
+                    return;
+                  }
+                  if (!isStationAltitude(alt)) {
+                    setGpsMsg('Enter an altitude between -1000 and 100000 m, or leave it blank for sea level.');
                     return;
                   }
                   store.setStationPosition({ latitude: lat, longitude: lon, altitude: alt });

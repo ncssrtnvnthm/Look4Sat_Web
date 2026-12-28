@@ -39,6 +39,16 @@ const DEFAULT_POSITION: GeoPos = {
   altitude: 0,
 };
 
+// Some location providers report -Number.MAX_VALUE instead of null for unknown altitude.
+// Allow below-sea-level stations and airborne observers. Values are in metres.
+export function isStationAltitude(value: unknown): value is number {
+  return typeof value === 'number' && value >= -1000 && value <= 100000;
+}
+
+function normalizeStation(position: GeoPos): GeoPos {
+  return isStationAltitude(position.altitude) ? position : { ...position, altitude: 0 };
+}
+
 const DEFAULT_DATABASE_STATE: DatabaseState = {
   numberOfRadios: 0,
   numberOfSatellites: 0,
@@ -107,6 +117,7 @@ export function migrateSettings(persisted: unknown, current: SettingsState): Set
   return {
     ...current,
     ...p,
+    stationPosition: normalizeStation(p.stationPosition ?? current.stationPosition),
     hasStation: p.hasStation ?? Boolean(p.stationPosition?.latitude || p.stationPosition?.longitude),
     dataSourcesSettings: { ...DEFAULT_DATA_SOURCES, ...p.dataSourcesSettings },
     otherSettings: { ...DEFAULT_OTHER, ...p.otherSettings },
@@ -129,7 +140,7 @@ export const useSettingsStore = create<SettingsState>()(
         set((s) => ({ otherSettings: transform(s.otherSettings) })),
       setPassesSettings: (settings) => set({ passesSettings: settings }),
       updateDataSourcesSettings: (settings) => set({ dataSourcesSettings: settings }),
-      setStationPosition: (pos) => set({ stationPosition: pos, hasStation: true }),
+      setStationPosition: (pos) => set({ stationPosition: normalizeStation(pos), hasStation: true }),
       updateDatabaseState: (state) => set({ databaseState: state }),
     }),
     {

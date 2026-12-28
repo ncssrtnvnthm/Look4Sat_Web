@@ -7,6 +7,23 @@ function currentState(): SettingsState {
 }
 
 describe('migrateSettings', () => {
+  it.each([-Number.MAX_VALUE, Number.MAX_VALUE, NaN, Infinity, null, undefined])(
+    'repairs invalid station altitude %s without losing coordinates or pass filters',
+    (altitude) => {
+      const stationPosition = { latitude: 47.5, longitude: 19, altitude };
+      const saved = { stationPosition, passesSettings: { hoursAhead: 24, minElevation: 5 } };
+      const migrated = migrateSettings(saved, currentState());
+      expect(migrated.stationPosition).toEqual({ ...stationPosition, altitude: 0 });
+      expect(migrated.hasStation).toBe(true);
+      expect(migrated.passesSettings).toMatchObject(saved.passesSettings);
+    },
+  );
+
+  it.each([-430, 0, 115.25, 11000])('keeps a valid altitude of %s metres', (altitude) => {
+    const stationPosition = { latitude: 47.5, longitude: 21.6, altitude };
+    expect(migrateSettings({ stationPosition }, currentState()).stationPosition).toEqual(stationPosition);
+  });
+
   it('fills satelliteSources for settings saved before the field existed', () => {
     // Simulates localStorage persisted before satelliteSources was added.
     const old = { dataSourcesSettings: { transceiversUrl: 'https://old.example' } };
